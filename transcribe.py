@@ -1,4 +1,9 @@
-"""Transcribe JavaSwag from public RSS URLs. Python 3.10+, ASSEMBLYAI_API_KEY."""
+"""Transcribe JavaSwag from RSS with Python 3.10+ and ASSEMBLYAI_API_KEY.
+
+python3 transcribe.py                 # count missing episodes
+python3 transcribe.py --submit 77     # transcribe one episode
+python3 transcribe.py --submit        # transcribe all missing episodes
+"""
 import argparse
 import http.client
 import json
@@ -72,6 +77,25 @@ def header(ep):
             f"[Аудио]({ep['audio_url']}) · {ep['duration']}", ""]
 
 
+def paragraphs(turn):
+    """Split monologues near sentence boundaries using word-level timestamps."""
+    words = turn.get("words") or []
+    if " ".join(w["text"] for w in words) != turn["text"].strip():
+        yield turn["start"], turn["text"].strip()
+        return
+    start = words[0]["start"]
+    parts = []
+    for word in words:
+        elapsed = word["start"] - start
+        if parts and (elapsed >= 60_000 or
+                      (elapsed >= 30_000 and parts[-1].rstrip('»”"').endswith((".", "!", "?", "…")))):
+            yield start, " ".join(parts)
+            start = word["start"]
+            parts = []
+        parts.append(word["text"])
+    yield start, " ".join(parts)
+
+
 def render(ep, data):
     if data["audio_url"] != ep["audio_url"] or data["status"] != "completed":
         raise ValueError("Unexpected transcript source or status")
@@ -80,7 +104,8 @@ def render(ep, data):
         raise ValueError("Missing speaker turns")
     lines = header(ep) + [f"Автоматическая расшифровка AssemblyAI ({data['speech_model_used']}).", ""]
     for turn in turns:
-        lines.extend([f"**{timestamp(turn['start'])} · {turn['speaker']}** {turn['text'].strip()}", ""])
+        for start, text in paragraphs(turn):
+            lines.extend([f"**{timestamp(start)} · {turn['speaker']}** {text}", ""])
     return "\n".join(lines)
 
 
