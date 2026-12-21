@@ -1,6 +1,7 @@
 """Transcribe JavaSwag from RSS with Python 3.10+ and ASSEMBLYAI_API_KEY.
 
 python3 transcribe.py                 # count missing episodes
+python3 transcribe.py --stats         # count mentions in local transcripts, offline
 python3 transcribe.py --submit 77     # transcribe one episode
 python3 transcribe.py --submit        # transcribe all missing episodes
 """
@@ -21,6 +22,51 @@ MODEL = "assemblyai-stt-3-7"
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
 OUT = ROOT / "transcripts"
+
+ENDINGS = r"(?:а|у|е|ом|ы|ов|ах|ам|ами)?"
+LANGUAGES = {
+    "Java": r"java|джав(?:а|о|е|у|ой|ы|ом|ам|ов|ах|ами)?",
+    "Kotlin": r"(?:kotlin|котлин)" + ENDINGS,
+    "JavaScript": r"(?:javascript|джаваскрипт)" + ENDINGS,
+    "Rust": r"(?:rust|раст)(?:а|у|е|ом)?",
+    "Python": r"(?:python|питон|пайтон)" + ENDINGS,
+}
+
+
+def print_stats():
+    """Count complete names in speech, excluding headings, links and speaker labels."""
+    patterns = {name: re.compile(rf"\b(?:{forms})\b", re.I) for name, forms in LANGUAGES.items()}
+    totals = dict.fromkeys(patterns, 0)
+    latin = dict.fromkeys(patterns, 0)
+    coverage = dict.fromkeys(patterns, 0)
+    durations = {}
+    for path in sorted(OUT.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        number = int(path.name.split()[0])
+        if number in durations:
+            raise ValueError(f"Duplicate episode #{number}")
+        duration = re.search(r"^\[JavaSwag\].* · (\d+):(\d\d):(\d\d)$", text, re.M)
+        if not duration:
+            raise ValueError(f"Missing duration in {path.name}")
+        hours, minutes, seconds = map(int, duration.groups())
+        speech = "\n".join(re.findall(r"^\*\*\d\d:\d\d:\d\d · [A-Z]+\*\* (.+)$", text, re.M))
+        if not speech:
+            raise ValueError(f"Missing speech in {path.name}")
+        durations[number] = hours * 3600 + minutes * 60 + seconds
+        for name, pattern in patterns.items():
+            hits = pattern.findall(speech)
+            totals[name] += len(hits)
+            latin[name] += sum(word.isascii() for word in hits)
+            coverage[name] += bool(hits)
+    if not durations:
+        raise ValueError(f"No transcripts in {OUT}")
+    total = sum(durations.values())
+    print(f"Выпусков — {len(durations)}, длительность — {timestamp(total * 1000)}, "
+          f"в среднем — {timestamp(round(total / len(durations)) * 1000)}.")
+    print("\n| Язык | Всего упоминаний | Из них латиницей | В скольких выпусках |")
+    print("| --- | ---: | ---: | ---: |")
+    for name in sorted(totals, key=totals.get, reverse=True):
+        print(f"| {name} | {totals[name]} | {latin[name]} | {coverage[name]} |")
 
 
 class RejectedRequest(RuntimeError):
@@ -167,11 +213,18 @@ def process(item):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("numbers", nargs="*", type=int, help="Episode numbers (default: all missing)")
-    parser.add_argument("--submit", action="store_true", help="Allow paid transcription, resume previous jobs")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--submit", action="store_true", help="Allow paid transcription, resume previous jobs")
+    mode.add_argument("--stats", action="store_true", help="Print statistics for all local transcripts offline")
     parser.add_argument("--workers", type=int, default=8)
     args = parser.parse_args()
+    if args.stats:
+        if args.numbers:
+            parser.error("--stats counts all local transcripts and takes no episode numbers")
+        print_stats()
+        return
     feed = episodes()
     todo = [(n, feed[n]) for n in dict.fromkeys(args.numbers or feed)
             if not any(OUT.glob(f"{n:03} *.md"))]
