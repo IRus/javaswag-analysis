@@ -102,6 +102,8 @@ def render(ep, data):
     turns = data.get("utterances")
     if not turns or not all(t.get("speaker") and t["text"].strip() for t in turns):
         raise ValueError("Missing speaker turns")
+    if any("\ufffd" in turn["text"] for turn in turns):
+        raise ValueError("Invalid character in transcript. Check the original audio before publishing.")
     lines = header(ep) + [f"Автоматическая расшифровка AssemblyAI ({data['speech_model_used']}).", ""]
     for turn in turns:
         for start, text in paragraphs(turn):
@@ -137,10 +139,15 @@ def process(item):
             data = request("/" + job_id)
             if data["status"] == "completed":
                 save(output, render(ep, data))
+                job.unlink()
                 print(f"#{number} completed, {len(data['utterances'])} turns", flush=True)
                 return True
+            if data["status"] == "error":
+                # Terminal errors (including insufficient credit) need a new job on the next run.
+                job.unlink()
+                raise RuntimeError(data.get("error") or "Transcription failed")
             if data["status"] not in ("queued", "processing"):
-                raise RuntimeError(data.get("error") or data["status"])
+                raise RuntimeError(data["status"])
             time.sleep(20)
         raise TimeoutError("Resume with the same command")
     except Exception as error:
@@ -158,6 +165,8 @@ def main():
     todo = [(n, feed[n]) for n in dict.fromkeys(args.numbers or feed)
             if not any(OUT.glob(f"{n:03} *.md"))]
     print(f"{len(todo)} missing episodes of {len(feed)}", flush=True)
+    if todo:
+        print("Missing:", ", ".join(str(n) for n, _ in todo), flush=True)
     if not todo or not args.submit:
         return
     if not os.getenv("ASSEMBLYAI_API_KEY"):
