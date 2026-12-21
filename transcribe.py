@@ -23,6 +23,10 @@ WORK = ROOT / ".work"
 OUT = ROOT / "transcripts"
 
 
+class RejectedRequest(RuntimeError):
+    """The API explicitly declined a submission without creating a job."""
+
+
 def episodes():
     with urlopen(FEED, timeout=30) as response:
         items = ET.parse(response).findall("./channel/item")
@@ -53,7 +57,10 @@ def request(path="", body=None):
                            })
         response = connection.getresponse()
         if response.status >= 400:
-            raise RuntimeError(f"HTTP {response.status}: {response.read(400).decode(errors='replace')}")
+            message = f"HTTP {response.status}: {response.read(400).decode(errors='replace')}"
+            if body and response.status in (400, 401, 402, 403, 422, 429):
+                raise RejectedRequest(message)
+            raise RuntimeError(message)
         return json.load(response)
     finally:
         connection.close()
@@ -126,10 +133,14 @@ def process(item):
             return True
         if not job.exists():
             # Never retry a paid submission automatically after a lost response.
-            with job.open("x") as handle:
-                data = request(body={"audio_url": ep["audio_url"], "speech_models": [MODEL],
-                                     "language_codes": ["ru", "en"], "speaker_labels": True})
-                handle.write(data["id"])
+            try:
+                with job.open("x") as handle:
+                    data = request(body={"audio_url": ep["audio_url"], "speech_models": [MODEL],
+                                         "language_codes": ["ru", "en"], "speaker_labels": True})
+                    handle.write(data["id"])
+            except RejectedRequest:
+                job.unlink()
+                raise
             print(f"#{number} submitted", flush=True)
         job_id = job.read_text().strip()
         if not job_id:
